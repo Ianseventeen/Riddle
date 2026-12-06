@@ -23,7 +23,7 @@
 
 ## 📖 Sobre o projeto
 
-O Riddles nasceu no projeto de extensão **Gamificando Saberes**, da UERJ, e foi apresentado ao público no stand de tecnologia da UERJ no evento *Planos para o Futuro*: o evento reuniu milhares de pessoas, centenas passaram pelo stand e dezenas jogaram ao vivo.
+O Riddles nasceu no projeto de extensão **Gamificando Saberes**, da UERJ, e foi apresentado ao público no stand de tecnologia da UERJ no evento *Planos para o Futuro*: o evento reuniu milhares de pessoas, centenas passaram pelo stand e 50 pessoas jogaram ao vivo.
 
 A primeira versão era um quiz de matemática para telão, com os celulares como controle. A versão atual foi recriada para ser jogada **só no celular**: cada jogador usa o próprio aparelho, e a disputa passou a ser de **raciocínio lógico** (matrizes e sequências), para grupos de 2 a 10 pessoas.
 
