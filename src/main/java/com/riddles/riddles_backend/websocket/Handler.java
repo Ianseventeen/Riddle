@@ -33,15 +33,17 @@ import java.util.concurrent.TimeUnit;
  * celular → servidor
  *   CREATE  {nickname, level}       cria a sala e entra como host
  *   JOIN    {room, nickname}        entra numa sala existente
- *   RESUME  {room, token}           volta depois de perder a conexão
- *   START   {}                      host começa a partida
+ *   CHECK   {room, token}           confere se este celular ainda tem lugar na sala (não reconecta)
+ *   RESUME  {room, token, nickname?} volta depois de perder a conexão; nickname troca o apelido
+ *   READY   {ready}                 marca/desmarca "Estou pronto" no lobby
+ *   START   {}                      host começa a partida (todos conectados prontos)
  *   ANSWER  {questionId, value}     responde a pergunta atual
  *   REMATCH {}                      host volta todos ao lobby
- *   LEAVE   {}                      sai da sala
+ *   LEAVE   {room?, token?}         sai da sala (room e token: sai sem ter reconectado)
  *   PING    {}                      mantém a conexão viva
  *
  * servidor → celular
- *   JOINED, ROOM, QUESTION, WRONG, LOCKED, REVEAL, GAME_OVER, ERROR, PONG
+ *   JOINED, SESSION, ROOM, QUESTION, WRONG, LOCKED, REVEAL, GAME_OVER, ERROR, PONG
  * </pre>
  */
 public class Handler extends TextWebSocketHandler implements GameRoom.Listener {
@@ -129,7 +131,14 @@ public class Handler extends TextWebSocketHandler implements GameRoom.Listener {
             switch (type) {
                 case "CREATE" -> create(session, json);
                 case "JOIN" -> join(session, json);
+                case "CHECK" -> check(session, json);
                 case "RESUME" -> resume(session, json);
+                case "READY" -> {
+                    Binding b = requireBinding(session);
+                    JsonElement r = json.get("ready");
+                    boolean ready = r == null || !r.isJsonPrimitive() || r.getAsBoolean(); // sem campo: pronto
+                    b.room().setReady(b.player(), ready);
+                }
                 case "START" -> {
                     Binding b = requireBinding(session);
                     b.room().start(b.player());
@@ -146,7 +155,10 @@ public class Handler extends TextWebSocketHandler implements GameRoom.Listener {
                     Binding b = requireBinding(session);
                     b.room().rematch(b.player());
                 }
-                case "LEAVE" -> leaveCurrent(session);
+                case "LEAVE" -> {
+                    if (bindings.containsKey(session.getId())) leaveCurrent(session);
+                    else leaveByToken(json); // "Sair da sala" na tela de volta, sem reconectar antes
+                }
                 case "PING" -> sendRaw(session, Map.of("type", "PONG"));
                 default -> { /* ignora tipos desconhecidos */ }
             }
@@ -200,7 +212,7 @@ public class Handler extends TextWebSocketHandler implements GameRoom.Listener {
             Player existing = room.players().stream()
                     .filter(p -> p.token.equals(token)).findFirst().orElse(null);
             previous = existing != null ? existing.session : null;
-            player = room.resume(token, session);
+            player = room.resume(token, session, str(json, "nickname"));
         }
         if (player == null) throw new GameRoom.GameException("RESUME_FAILED", "Não foi possível voltar para a sala.");
         bindings.put(session.getId(), new Binding(room, player));
@@ -214,6 +226,27 @@ public class Handler extends TextWebSocketHandler implements GameRoom.Listener {
                 // a conexão antiga já pode estar morta
             }
         }
+    }
+
+    /** O celular voltou para a página: diz se o lugar dele ainda existe, sem reconectar. */
+    private void check(WebSocketSession session, JsonObject json) throws GameRoom.GameException {
+        GameRoom room = rooms.get(str(json, "room").trim().toUpperCase());
+        Player player = room != null ? room.peek(str(json, "token")) : null;
+        if (player == null) throw new GameRoom.GameException("RESUME_FAILED", "Não foi possível voltar para a sala.");
+
+        Map<String, Object> msg = new LinkedHashMap<>();
+        msg.put("type", "SESSION");
+        msg.put("roomCode", room.code);
+        msg.put("nickname", player.nickname);
+        msg.put("state", room.state().name());
+        msg.put("level", room.level.id);
+        sendRaw(session, msg);
+    }
+
+    private void leaveByToken(JsonObject json) {
+        GameRoom room = rooms.get(str(json, "room").trim().toUpperCase());
+        Player player = room != null ? room.peek(str(json, "token")) : null;
+        if (player != null) room.leave(player);
     }
 
     private void leaveCurrent(WebSocketSession session) {

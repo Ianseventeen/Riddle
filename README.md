@@ -25,14 +25,14 @@
 
 O Riddles nasceu no projeto de extensão **Gamificando Saberes**, da UERJ, e foi apresentado ao público no stand de tecnologia da UERJ no evento *Planos para o Futuro*: o evento reuniu milhares de pessoas, centenas passaram pelo stand e 50 pessoas jogaram ao vivo.
 
-A primeira versão era um quiz de matemática para telão, com os celulares como controle. A versão atual foi recriada para ser jogada **só no celular**: cada jogador usa o próprio aparelho, e a disputa passou a ser de **raciocínio lógico** (matrizes e sequências), para grupos de 2 a 10 pessoas.
+A primeira versão era um quiz de matemática para telão, com os celulares como controle. A versão atual foi recriada para ser jogada **só no celular**: cada jogador usa o próprio aparelho, e a disputa passou a ser de **raciocínio lógico** (matrizes e sequências), para jogar sozinho ou em grupos de até 10 pessoas.
 
 ## ⚡ Teste em 1 minuto
 
 1. Abra a [demo](https://riddle-86a5.onrender.com/) no celular e toque em **Criar sala**.
 2. Escolha um apelido e o nível (**Normal**, 60 s, ou **Universitário**, 90 s).
 3. Em outro celular (ou em outra aba), escaneie o QR code do lobby, toque no botão de câmera, ou digite o código de 5 letras.
-4. O host toca em **Começar**. Quem acertar primeiro leva o ponto; quem errar fica bloqueado naquela pergunta.
+4. Cada jogador toca em **Estou pronto**. Com todos prontos, o host toca em **Começar**. Se o host sair, quem ficou vira host na hora. Quem acertar primeiro leva o ponto; quem errar espera 2 segundos para tentar de novo.
 
 ## 🎯 O que este projeto demonstra
 
@@ -46,14 +46,15 @@ A primeira versão era um quiz de matemática para telão, com os celulares como
 
 ## 🌟 Funcionalidades
 
-- 👥 **Salas de 2 a 10 jogadores**, sem instalar app e sem cadastro. Se o host sair, outro jogador assume.
+- 👥 **Salas de 1 a 10 jogadores**, sem instalar app e sem cadastro. Dá para jogar sozinho, e a partida segue mesmo se os outros saírem. Se o host sair, outro jogador assume.
 - 🧠 **80 questões em dois níveis**, de dois tipos: matriz 3×3 com uma célula faltando e sequência numérica com um termo faltando.
-- 🔒 **Errou, ficou bloqueado** naquela pergunta, então chutar tem custo. Se todos errarem, a resposta é revelada sem vencedor.
+- ⏳ **Errou, espera 2 segundos** antes de tentar outra alternativa (a errada fica riscada), então chutar custa tempo.
 - 💡 **Toda revelação mostra a regra** da questão, para o jogador aprender o padrão.
 - 🏆 **Pódio final** (empatados dividem a posição) e **revanche** com um toque.
 - 📷 **Entrar por QR code:** o lobby mostra o QR com o link da sala, e a tela de entrar tem um botão de câmera que lê o QR (BarcodeDetector, com jsQR como alternativa).
 - 📤 **Compartilhar convite** pelo menu nativo do celular (WhatsApp etc.).
-- 🔄 **Reconexão automática:** se a internet cair ou a página recarregar, o jogador volta à sala com a mesma pontuação (token de sessão com 30 s de tolerância).
+- 🔄 **Reconexão automática:** se a internet cair, o jogador volta à sala sozinho, com a mesma pontuação.
+- 📱 **O celular é reconhecido:** quem sai pelo botão voltar, fecha a aba ou abre o link de novo vê "Bem-vindo de volta" e pode voltar para o mesmo lugar, trocando o apelido se quiser. O lugar fica guardado por 2 minutos.
 - 📱 **Feito para celular:** a tela não apaga durante a partida (Wake Lock), o celular vibra ao acertar e errar, e o cronômetro é sincronizado com o relógio do servidor.
 - 🖤 **Design minimalista** em preto e branco, com Cinzel nos títulos e números e Inter no texto.
 

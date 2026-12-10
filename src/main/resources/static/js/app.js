@@ -14,24 +14,36 @@ const estado = {
   jogadores: [],
   questao: null,         // { id, category, grid|sequence, options }
   escolha: null,         // valor que enviei
-  bloqueado: false,
-  offset: 0,             // relógio do servidor - relógio local
+  bloqueado: false,      // em pausa depois de errar
+  erradas: new Set(),    // alternativas que já errei nesta pergunta
+  revelada: false,
+  offset: 0,            // relógio do servidor - relógio local
   endsAt: 0,
   wakeLock: null,
 };
 
 // ------------------------------------------------------------------ sessão (só conveniência)
 
+// A sessão fica no aparelho (localStorage), para reconhecer o celular mesmo que ele saia
+// pelo botão voltar, feche a aba ou abra o link de novo. A cópia na aba (sessionStorage)
+// tem prioridade, para que várias abas no mesmo computador sigam sendo jogadores diferentes.
 function lerSessao() {
-  // sessionStorage: cada aba é um jogador; recarregar a aba reconecta na mesma sala.
-  try { return JSON.parse(sessionStorage.getItem(CHAVE_SESSAO)); } catch { return null; }
+  for (const armazenamento of [sessionStorage, localStorage]) {
+    try {
+      const s = JSON.parse(armazenamento.getItem(CHAVE_SESSAO));
+      if (s?.room && s?.token) return s;
+    } catch { /* navegação privada ou valor corrompido */ }
+  }
+  return null;
 }
 function salvarSessao(s) {
   estado.sessao = s;
-  try {
-    if (s) sessionStorage.setItem(CHAVE_SESSAO, JSON.stringify(s));
-    else sessionStorage.removeItem(CHAVE_SESSAO);
-  } catch { /* navegação privada: segue sem reconexão após recarregar */ }
+  for (const armazenamento of [sessionStorage, localStorage]) {
+    try {
+      if (s) armazenamento.setItem(CHAVE_SESSAO, JSON.stringify(s));
+      else armazenamento.removeItem(CHAVE_SESSAO);
+    } catch { /* navegação privada: segue sem reconhecer o celular depois */ }
+  }
 }
 
 // ------------------------------------------------------------------ navegação
@@ -58,13 +70,16 @@ function limparErros() {
 
 const conexao = new Conexao(receber, (s) => {
   $('#conexao').hidden = s === 'aberta' || estado.tela === 'home';
-  if (s === 'aberta' && estado.sessao) {
-    conexao.enviar({ type: 'RESUME', room: estado.sessao.room, token: estado.sessao.token });
-  }
+  if (s !== 'aberta' || !estado.sessao) return;
+  const { room, token } = estado.sessao;
+  // Já estava jogando nesta página e a conexão caiu: volta direto.
+  // Página aberta de novo (botão voltar, aba nova, link): só confere se o lugar existe e pergunta.
+  conexao.enviar({ type: estado.eu ? 'RESUME' : 'CHECK', room, token });
 });
 
 function receber(msg) {
   switch (msg.type) {
+    case 'SESSION': return aoReconhecerCelular(msg);
     case 'JOINED': return aoEntrar(msg);
     case 'ROOM': return aoAtualizarSala(msg);
     case 'QUESTION': return aoReceberPergunta(msg);
@@ -119,6 +134,51 @@ function erroNoForm(form, texto) {
   form.querySelector('.erro-form').textContent = texto;
 }
 
+// ------------------------------------------------------------------ voltar para a sala
+
+const SITUACAO = {
+  LOBBY: 'A partida ainda não começou.',
+  PLAYING: 'A partida está em andamento, e seus pontos estão guardados.',
+  REVEAL: 'A partida está em andamento, e seus pontos estão guardados.',
+  FINISHED: 'A partida já terminou.',
+};
+
+function aoReconhecerCelular(msg) {
+  if (estado.eu) return;
+  // Quem abriu o QR code de outra sala quer entrar nela, não voltar para a antiga.
+  if (salaNaUrl && salaNaUrl !== msg.roomCode) return;
+  estado.apelidoAntigo = msg.nickname;
+  $('#voltar-sala').textContent = msg.roomCode;
+  $('#voltar-situacao').textContent = SITUACAO[msg.state] ?? '';
+  if (estado.tela !== 'voltar') {
+    $('#form-voltar').nickname.value = msg.nickname;
+    limparErros();
+    mostrar('voltar');
+  }
+}
+
+$('#form-voltar').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const f = e.currentTarget;
+  const nickname = f.nickname.value.trim();
+  if (!nickname) return erroNoForm(f, 'Escolha um apelido.');
+  if (!estado.sessao) return mostrar('home');
+  limparErros();
+  const msg = { type: 'RESUME', room: estado.sessao.room, token: estado.sessao.token };
+  if (nickname !== estado.apelidoAntigo) msg.nickname = nickname;
+  conexao.enviar(msg);
+});
+
+$('#voltar-sair').addEventListener('click', () => {
+  if (estado.sessao) conexao.enviar({ type: 'LEAVE', room: estado.sessao.room, token: estado.sessao.token });
+  salvarSessao(null);
+  mostrar('home');
+});
+
+// Voltou pelo botão "avançar" e o navegador restaurou a página congelada: recomeça do zero,
+// para passar pelo reconhecimento do celular como em qualquer outra volta.
+window.addEventListener('pageshow', (e) => { if (e.persisted) location.reload(); });
+
 function aoEntrar(msg) {
   estado.eu = msg.playerId;
   salvarSessao({ room: msg.roomCode, token: msg.token });
@@ -135,10 +195,23 @@ function aoAtualizarSala(msg) {
     desenharLobby();
     if (estado.tela !== 'lobby') mostrar('lobby');
   } else if (msg.state === 'PLAYING' || msg.state === 'REVEAL') {
+    if (estado.tela !== 'jogo') esperarProximaPergunta();
     desenharPlacar();
   } else if (msg.state === 'FINISHED') {
     desenharBotoesResultado();
   }
+}
+
+/** Voltou no meio da partida: mostra o jogo até a próxima pergunta chegar. */
+function esperarProximaPergunta() {
+  estado.questao = null;
+  $('#jogo-numero').textContent = '';
+  $('#jogo-tabua').replaceChildren();
+  $('#jogo-enunciado').textContent = '';
+  $('#jogo-alternativas').replaceChildren();
+  $('#jogo-aviso').className = 'aviso';
+  $('#jogo-aviso').replaceChildren(strong('Você voltou para a partida.'), small('A próxima pergunta já vem.'));
+  mostrar('jogo');
 }
 
 function desenharLobby() {
@@ -158,19 +231,41 @@ function desenharLobby() {
     if (p.id === estado.eu) tags.push('você');
     if (p.isHost) tags.push('host');
     if (!p.connected) tags.push('reconectando');
-    if (tags.length) li.append(span('tag', tags.join(', ')));
+    else tags.push(p.ready ? 'pronto' : 'não está pronto');
+    li.classList.toggle('pronto', p.connected && p.ready);
+    li.append(span('tag', tags.join(', ')));
     return li;
   }));
+
+  // Mesma regra do servidor: quem caiu não conta nem trava o começo.
+  const online = sala.players.filter((p) => p.connected);
+  const faltam = online.filter((p) => !p.ready);
+  const eu = sala.players.find((p) => p.id === estado.eu);
+  const pronto = $('#pronto');
+  pronto.textContent = eu?.ready ? 'Não estou pronto' : 'Estou pronto';
+  pronto.setAttribute('aria-pressed', String(!!eu?.ready));
 
   const souHost = sala.hostId === estado.eu;
   const comecar = $('#comecar');
   comecar.hidden = !souHost;
-  comecar.disabled = sala.players.length < sala.minPlayers;
+  comecar.disabled = online.length < sala.minPlayers || faltam.length > 0;
+
   const host = sala.players.find((p) => p.isHost);
-  $('#lobby-dica').textContent = souHost
-    ? (sala.players.length < sala.minPlayers ? `Esperando mais jogadores. Mínimo de ${sala.minPlayers}.` : 'Só você, como host, pode começar.')
-    : `Aguardando ${host ? host.nickname : 'o host'} começar a partida.`;
+  const nomes = (lista) => lista.map((p) => (p.id === estado.eu ? 'você' : p.nickname)).join(', ');
+  let dica;
+  if (online.length < sala.minPlayers) dica = `Esperando mais jogadores. Mínimo de ${sala.minPlayers}.`;
+  else if (souHost && online.length === 1 && faltam.length) dica = 'Toque em "Estou pronto" para jogar sozinho, ou espere mais gente entrar.';
+  else if (faltam.length) dica = `Falta ficar pronto: ${nomes(faltam)}.`;
+  else if (souHost && online.length === 1) dica = 'Pode jogar sozinho ou esperar mais gente entrar.';
+  else if (souHost) dica = 'Todos prontos. Pode começar quando quiser.';
+  else dica = `Todos prontos. Aguardando ${host ? host.nickname : 'o host'} começar.`;
+  $('#lobby-dica').textContent = dica;
 }
+
+$('#pronto').addEventListener('click', () => {
+  const eu = estado.sala?.players.find((p) => p.id === estado.eu);
+  conexao.enviar({ type: 'READY', ready: !eu?.ready });
+});
 
 let qrDesenhado = null;
 function desenharQr(codigo) {
@@ -228,6 +323,8 @@ function aoReceberPergunta(msg) {
   estado.questao = msg.question;
   estado.escolha = null;
   estado.vencedor = null;
+  estado.revelada = false;
+  estado.erradas = new Set();
   estado.bloqueado = !!msg.locked;
 
   $('#jogo-numero').textContent = `Pergunta ${msg.number}`;
@@ -271,7 +368,7 @@ function desenharQuestao(q, revelada) {
   tabua.replaceChildren(grade);
   tabua.setAttribute('aria-label', q.category === 'matriz' ? 'Matriz 3 por 3' : 'Sequência');
   $('#jogo-enunciado').textContent = q.category === 'matriz'
-    ? 'Qual número completa a matriz?'
+    ? 'Cada linha segue a mesma regra, da esquerda para a direita. Qual número falta?'
     : 'Qual é o próximo número da sequência?';
 }
 
@@ -281,11 +378,22 @@ function desenharAlternativas(opcoes) {
     b.className = 'opcao';
     b.textContent = v;
     b.dataset.valor = v;
-    b.disabled = estado.bloqueado;
-    if (estado.bloqueado) b.classList.add('apagada');
     b.addEventListener('click', () => responder(v, b));
     return b;
   }));
+  atualizarOpcoes();
+}
+
+/** Alternativas já erradas ficam marcadas; as demais apagam durante a pausa. */
+function atualizarOpcoes() {
+  if (estado.revelada) return;
+  document.querySelectorAll('.opcao').forEach((b) => {
+    const errada = estado.erradas.has(Number(b.dataset.valor));
+    b.classList.remove('enviando');
+    b.classList.toggle('errada', errada);
+    b.classList.toggle('apagada', !errada && estado.bloqueado);
+    b.disabled = errada || estado.bloqueado;
+  });
 }
 
 function responder(valor, botao) {
@@ -298,13 +406,12 @@ function responder(valor, botao) {
 
 function aoErrar(msg) {
   if (msg.questionId !== estado.questao?.id) return;
+  if (estado.escolha != null) estado.erradas.add(estado.escolha);
+  const valor = estado.escolha;
+  estado.escolha = null;
   estado.bloqueado = true;
-  document.querySelectorAll('.opcao').forEach((b) => {
-    b.classList.remove('enviando');
-    b.disabled = true;
-    b.classList.add(Number(b.dataset.valor) === estado.escolha ? 'errada' : 'apagada');
-  });
-  avisoBloqueado(estado.escolha);
+  atualizarOpcoes();
+  avisoBloqueado(valor);
   navigator.vibrate?.([80, 60, 80]);
 }
 
@@ -312,14 +419,23 @@ function avisoBloqueado(valor) {
   const aviso = $('#jogo-aviso');
   aviso.className = 'aviso erro';
   aviso.replaceChildren(
-    strong(valor != null ? `Não é ${valor}. Você está fora desta pergunta.` : 'Você está fora desta pergunta.'),
-    small('Aguarde os outros responderem.'),
+    strong(valor != null ? `Não é ${valor}.` : 'Você errou há pouco.'),
+    small('Espere um instante para tentar de novo.'),
   );
 }
 
 function aoBloquear(msg) {
   estado.bloqueados = new Set(msg.lockedIds);
   desenharPlacar();
+  if (estado.revelada || !estado.questao) return;
+  const bloqueado = estado.bloqueados.has(estado.eu);
+  if (bloqueado === estado.bloqueado) return;
+  estado.bloqueado = bloqueado;
+  atualizarOpcoes();
+  if (!bloqueado) {
+    $('#jogo-aviso').className = 'aviso';
+    $('#jogo-aviso').replaceChildren();
+  }
 }
 
 function aoRevelar(msg) {
@@ -327,6 +443,7 @@ function aoRevelar(msg) {
   sincronizarRelogio(msg.serverNow);
   estado.jogadores = msg.players;
   estado.bloqueados = new Set();
+  estado.revelada = true;
   estado.vencedor = msg.winnerId;
   desenharPlacar();
 
@@ -445,6 +562,9 @@ function aoErro(msg) {
     if (estado.tela !== 'criar' && estado.tela !== 'entrar') mostrar('home');
     return;
   }
+  if (estado.tela === 'voltar' && (msg.code === 'INVALID_NICKNAME' || msg.code === 'NICK_TAKEN')) {
+    return erroNoForm($('#form-voltar'), msg.message);
+  }
   if (MENSAGEM_FORM.has(msg.code)) {
     const form = estado.tela === 'criar' ? $('#form-criar') : $('#form-entrar');
     if (estado.tela !== 'criar' && estado.tela !== 'entrar') mostrar('entrar');
@@ -452,7 +572,7 @@ function aoErro(msg) {
   }
   if (estado.tela === 'jogo' && (msg.code === 'INVALID_OPTION' || msg.code === 'LOCKED')) {
     estado.escolha = null;
-    document.querySelectorAll('.opcao').forEach((b) => { b.classList.remove('enviando'); b.disabled = estado.bloqueado; });
+    atualizarOpcoes();
     return;
   }
   if (estado.tela === 'lobby') $('#lobby-dica').textContent = msg.message;

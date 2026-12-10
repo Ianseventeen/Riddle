@@ -10,11 +10,14 @@ public class Player {
     public final String id;
     /** Segredo usado para reconectar depois que o celular perde a conexão. */
     public final String token;
-    public final String nickname;
+    /** Pode mudar quando o jogador volta para a sala e escolhe outro apelido. */
+    public String nickname;
     /** Índice da cor do jogador (0 a 9), único dentro da sala. */
     public final int color;
     public int score;
     public boolean connected = true;
+    /** Apertou "Estou pronto" no lobby; a partida só começa com todos prontos. */
+    public boolean ready;
 
     /** Conexão atual; gerenciada pelo Handler. A lógica do jogo não a usa. */
     public transient WebSocketSession session;
@@ -33,6 +36,7 @@ public class Player {
         view.put("color", color);
         view.put("score", score);
         view.put("connected", connected);
+        view.put("ready", ready);
         view.put("isHost", isHost);
         return view;
     }

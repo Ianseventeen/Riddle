@@ -10,7 +10,7 @@ import java.util.*;
 
 /**
  * Regra de uma sala: lobby, partida com timer global, primeiro acerto leva o ponto,
- * quem erra fica bloqueado na pergunta, revelação e resultado.
+ * quem erra espera uma pausa curta antes de tentar de novo, revelação e resultado.
  *
  * Não conhece WebSocket: envia mensagens por {@link Listener} e agenda tarefas por
  * {@link Scheduler}, o que permite testar tudo com relógio falso. Todos os métodos
@@ -18,11 +18,15 @@ import java.util.*;
  */
 public class GameRoom {
 
-    public static final int MIN_PLAYERS = 2;
+    /** 1: dá para jogar sozinho, e a partida segue mesmo se os outros saírem. */
+    public static final int MIN_PLAYERS = 1;
     public static final int MAX_PLAYERS = 10;
     public static final int MAX_NICKNAME_LENGTH = 16;
     public static final long REVEAL_MS = 2500;
-    public static final long RECONNECT_GRACE_MS = 30_000;
+    /** Pausa depois de um erro antes de poder responder de novo. */
+    public static final long COOLDOWN_MS = 2000;
+    /** Quanto tempo o lugar fica guardado para quem saiu (aba fechada, botão voltar, sem sinal). */
+    public static final long RECONNECT_GRACE_MS = 120_000;
 
     public enum State { LOBBY, PLAYING, REVEAL, FINISHED }
 
@@ -68,6 +72,7 @@ public class GameRoom {
     private Question current;
     private Map<String, Object> currentView;
     private int questionNumber;
+    /** Jogadores em pausa por terem errado há pouco. */
     private final Set<String> locked = new HashSet<>();
     private long endsAt;
     /** Incrementa a cada partida, para ignorar tarefas agendadas de partidas antigas. */
@@ -91,16 +96,29 @@ public class GameRoom {
     /** Coloca um novo jogador na sala; {@code session} pode ser null em testes. */
     public synchronized Player join(String rawNickname, WebSocketSession session) throws GameException {
         if (state != State.LOBBY) throw new GameException("GAME_IN_PROGRESS", "A partida já começou. Aguarde a próxima.");
-        if (players.size() >= MAX_PLAYERS) throw new GameException("ROOM_FULL", "A sala está cheia (máximo de " + MAX_PLAYERS + ").");
         String nickname = normalizeNickname(rawNickname);
+        Player ghost = null;
         for (Player p : players) {
-            if (p.nickname.equalsIgnoreCase(nickname)) throw new GameException("NICK_TAKEN", "Já existe alguém com esse apelido na sala.");
+            if (!p.nickname.equalsIgnoreCase(nickname)) continue;
+            if (p.connected) throw new GameException("NICK_TAKEN", "Já existe alguém com esse apelido na sala.");
+            ghost = p;
         }
 
-        Player player = new Player("p" + nextPlayerSeq++, newToken(), nickname, freeColor());
+        Player player;
+        if (ghost != null) {
+            // Fechou a aba no lobby e entrou de novo: retoma o lugar (mesmo id, cor e host)
+            // em vez de esperar o prazo de reconexão. O token antigo deixa de valer.
+            Runnable cancel = pendingRemovals.remove(ghost.id);
+            if (cancel != null) cancel.run();
+            player = new Player(ghost.id, newToken(), nickname, ghost.color);
+            players.set(players.indexOf(ghost), player);
+        } else {
+            if (players.size() >= MAX_PLAYERS) throw new GameException("ROOM_FULL", "A sala está cheia (máximo de " + MAX_PLAYERS + ").");
+            player = new Player("p" + nextPlayerSeq++, newToken(), nickname, freeColor());
+            players.add(player);
+        }
         player.session = session;
-        players.add(player);
-        if (hostId == null) hostId = player.id;
+        ensureConnectedHost();
 
         Map<String, Object> joined = message("JOINED");
         joined.put("roomCode", code);
@@ -111,14 +129,35 @@ public class GameRoom {
         return player;
     }
 
+    /** Confere, sem reconectar, se o token é de um jogador desta sala. Devolve o jogador ou null. */
+    public synchronized Player peek(String token) {
+        return findByToken(token);
+    }
+
     /** Reconecta um jogador pelo token. Devolve null se o token não pertence à sala. */
     public synchronized Player resume(String token, WebSocketSession session) {
+        try {
+            return resume(token, session, null);
+        } catch (GameException e) {
+            throw new IllegalStateException(e); // sem apelido novo não há o que recusar
+        }
+    }
+
+    /**
+     * Reconecta pelo token e, se {@code newNickname} vier preenchido, troca o apelido.
+     * Um apelido inválido ou de outro jogador é recusado antes de qualquer mudança.
+     */
+    public synchronized Player resume(String token, WebSocketSession session, String newNickname) throws GameException {
         Player player = findByToken(token);
         if (player == null) return null;
+        String nickname = newNickname == null || newNickname.isBlank() ? null : checkNickname(player, newNickname);
+
+        if (nickname != null) player.nickname = nickname;
         player.session = session;
         Runnable cancel = pendingRemovals.remove(player.id);
         if (cancel != null) cancel.run();
         player.connected = true;
+        ensureConnectedHost();
 
         Map<String, Object> joined = message("JOINED");
         joined.put("roomCode", code);
@@ -136,8 +175,8 @@ public class GameRoom {
         if (!players.contains(player) || !player.connected) return;
         player.connected = false;
         pendingRemovals.put(player.id, scheduler.schedule(() -> expire(player), RECONNECT_GRACE_MS));
+        ensureConnectedHost();
         broadcastRoom();
-        if (state == State.PLAYING) checkEveryoneLocked();
     }
 
     public synchronized void leave(Player player) {
@@ -159,14 +198,13 @@ public class GameRoom {
             listener.roomEmpty(this);
             return;
         }
-        if (player.id.equals(hostId)) hostId = players.get(0).id;
+        ensureConnectedHost();
 
         if ((state == State.PLAYING || state == State.REVEAL) && players.size() < MIN_PLAYERS) {
             finish();
             return;
         }
         broadcastRoom();
-        if (state == State.PLAYING) checkEveryoneLocked();
     }
 
     // ------------------------------------------------------------------ partida
@@ -174,7 +212,11 @@ public class GameRoom {
     public synchronized void start(Player requester) throws GameException {
         requireHost(requester);
         if (state != State.LOBBY) throw new GameException("INVALID_STATE", "A partida já começou.");
-        if (players.size() < MIN_PLAYERS) throw new GameException("NOT_ENOUGH_PLAYERS", "São necessários pelo menos " + MIN_PLAYERS + " jogadores.");
+        // Quem caiu não conta nem trava: entra na partida e pode voltar pelo token.
+        List<Player> online = players.stream().filter(p -> p.connected).toList();
+        if (online.size() < MIN_PLAYERS) throw new GameException("NOT_ENOUGH_PLAYERS", "São necessários pelo menos " + MIN_PLAYERS + " jogadores.");
+        List<String> waiting = online.stream().filter(p -> !p.ready).map(p -> p.nickname).toList();
+        if (!waiting.isEmpty()) throw new GameException("NOT_READY", "Falta ficar pronto: " + String.join(", ", waiting) + ".");
 
         generation++;
         for (Player p : players) p.score = 0;
@@ -192,7 +234,7 @@ public class GameRoom {
     public synchronized void answer(Player player, String questionId, int value) throws GameException {
         if (state != State.PLAYING || current == null || !current.id.equals(questionId)) return; // resposta atrasada
         if (!players.contains(player)) return;
-        if (locked.contains(player.id)) throw new GameException("LOCKED", "Você já errou esta pergunta. Aguarde a próxima.");
+        if (locked.contains(player.id)) throw new GameException("LOCKED", "Espere um instante para tentar de novo.");
         if (!current.hasOption(value)) throw new GameException("INVALID_OPTION", "Alternativa inválida.");
 
         if (value == current.answer) {
@@ -202,10 +244,27 @@ public class GameRoom {
             locked.add(player.id);
             Map<String, Object> wrong = message("WRONG");
             wrong.put("questionId", current.id);
+            wrong.put("cooldownMs", COOLDOWN_MS);
             listener.send(player, wrong);
             broadcastLocked();
-            checkEveryoneLocked();
+            int gen = generation;
+            int number = questionNumber;
+            scheduler.schedule(() -> onCooldownDone(gen, number, player.id), COOLDOWN_MS);
         }
+    }
+
+    /** Fim da pausa: o jogador pode tentar de novo, se ainda for a mesma pergunta. */
+    private synchronized void onCooldownDone(int gen, int number, String playerId) {
+        if (gen != generation || number != questionNumber || state != State.PLAYING) return;
+        if (locked.remove(playerId)) broadcastLocked();
+    }
+
+    /** No lobby, o jogador marca ou desmarca "Estou pronto". */
+    public synchronized void setReady(Player player, boolean ready) throws GameException {
+        if (state != State.LOBBY) throw new GameException("INVALID_STATE", "A partida já começou.");
+        if (!players.contains(player) || player.ready == ready) return;
+        player.ready = ready;
+        broadcastRoom();
     }
 
     /** O host volta todos ao lobby para jogar de novo. */
@@ -213,7 +272,10 @@ public class GameRoom {
         requireHost(requester);
         if (state != State.FINISHED) throw new GameException("INVALID_STATE", "A partida ainda não terminou.");
         state = State.LOBBY;
-        for (Player p : players) p.score = 0;
+        for (Player p : players) {
+            p.score = 0;
+            p.ready = false; // cada um confirma de novo para a próxima partida
+        }
         current = null;
         currentView = null;
         locked.clear();
@@ -276,12 +338,6 @@ public class GameRoom {
         locked.clear();
         broadcast(gameOverMessage());
         broadcastRoom();
-    }
-
-    private void checkEveryoneLocked() {
-        if (state != State.PLAYING) return;
-        boolean anyoneCanAnswer = players.stream().anyMatch(p -> p.connected && !locked.contains(p.id));
-        if (!anyoneCanAnswer) reveal(null);
     }
 
     private void cancelTimers() {
@@ -375,6 +431,25 @@ public class GameRoom {
 
     // ------------------------------------------------------------------ utilitários
 
+    /**
+     * O host precisa estar conectado. Se ele saiu ou caiu, o primeiro jogador conectado
+     * vira host na hora, para ninguém ficar esperando quem foi embora.
+     */
+    private void ensureConnectedHost() {
+        Player host = null;
+        for (Player p : players) {
+            if (p.id.equals(hostId)) host = p;
+        }
+        if (host != null && host.connected) return;
+        for (Player p : players) {
+            if (p.connected) {
+                hostId = p.id;
+                return;
+            }
+        }
+        if (host == null) hostId = players.isEmpty() ? null : players.get(0).id; // todos caíram
+    }
+
     private void requireHost(Player p) throws GameException {
         if (p == null || !p.id.equals(hostId)) throw new GameException("NOT_HOST", "Só o host pode fazer isso.");
     }
@@ -400,6 +475,17 @@ public class GameRoom {
         byte[] bytes = new byte[18];
         tokens.nextBytes(bytes);
         return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+    }
+
+    /** Valida um apelido novo para {@code self}: não pode ser igual ao de outro jogador. */
+    private String checkNickname(Player self, String raw) throws GameException {
+        String nickname = normalizeNickname(raw);
+        for (Player p : players) {
+            if (p != self && p.nickname.equalsIgnoreCase(nickname)) {
+                throw new GameException("NICK_TAKEN", "Já existe alguém com esse apelido na sala.");
+            }
+        }
+        return nickname;
     }
 
     static String normalizeNickname(String raw) throws GameException {

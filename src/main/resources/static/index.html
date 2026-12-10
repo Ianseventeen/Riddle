@@ -85,6 +85,27 @@
   </form>
 </main>
 
+<!-- 03b Voltar para a sala (o celular foi reconhecido) -->
+<main class="tela" id="tela-voltar" data-tela="voltar" hidden>
+  <button class="voltar" data-ir="home">‹ Agora não</button>
+  <h2 class="titulo">Bem-vindo de volta</h2>
+  <form class="formulario" id="form-voltar" novalidate>
+    <p class="descricao">
+      Este celular estava na sala <b id="voltar-sala"></b>.
+      <span id="voltar-situacao"></span>
+    </p>
+    <label class="campo">
+      <span class="rotulo">Seu apelido</span>
+      <input class="entrada" name="nickname" maxlength="16" autocomplete="nickname" required>
+      <span class="dica">Se quiser, troque o apelido antes de voltar.</span>
+    </label>
+    <p class="erro-form" role="alert"></p>
+    <div class="espaco"></div>
+    <button class="botao" type="submit">Voltar para a sala</button>
+    <button class="link" type="button" id="voltar-sair">Sair da sala</button>
+  </form>
+</main>
+
 <!-- 04 Lobby -->
 <main class="tela" id="tela-lobby" data-tela="lobby" hidden>
   <div class="lobby-codigo">
@@ -108,6 +129,7 @@
   </section>
   <div class="espaco"></div>
   <div class="acoes">
+    <button class="botao secundario" id="pronto" aria-pressed="false">Estou pronto</button>
     <button class="botao" id="comecar">Começar partida</button>
     <p class="dica centro" id="lobby-dica"></p>
     <button class="link" id="sair-lobby">Sair da sala</button>

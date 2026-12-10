@@ -92,6 +92,22 @@ class GameRoomTest {
         return room.join(nick, null);
     }
 
+    /** Todos os conectados apertam "Estou pronto" e o host começa. */
+    void start(Player host) throws Exception {
+        for (Player p : room.players()) {
+            if (p.connected) room.setReady(p, true);
+        }
+        room.start(host);
+    }
+
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> playerView(Map<String, Object> roomMsg, String id) {
+        for (Map<String, Object> p : (List<Map<String, Object>>) roomMsg.get("players")) {
+            if (id.equals(p.get("id"))) return p;
+        }
+        return null;
+    }
+
     String currentId() {
         return room.currentQuestion().id;
     }
@@ -127,12 +143,11 @@ class GameRoomTest {
     }
 
     @Test
-    void soOHostComecaEPrecisaDeDoisJogadores() throws Exception {
+    void soOHostComeca() throws Exception {
         Player a = join("Ana");
-        assertEquals("NOT_ENOUGH_PLAYERS", assertThrows(GameRoom.GameException.class, () -> room.start(a)).code);
         Player b = join("Bia");
         assertEquals("NOT_HOST", assertThrows(GameRoom.GameException.class, () -> room.start(b)).code);
-        room.start(a);
+        start(a);
         assertEquals(GameRoom.State.PLAYING, room.state());
     }
 
@@ -140,7 +155,7 @@ class GameRoomTest {
     void ninguemEntraDepoisQueAPartidaComeca() throws Exception {
         Player a = join("Ana");
         join("Bia");
-        room.start(a);
+        start(a);
         assertEquals("GAME_IN_PROGRESS", assertThrows(GameRoom.GameException.class, () -> join("Caio")).code);
     }
 
@@ -150,7 +165,7 @@ class GameRoomTest {
     void perguntaNaoRevelaRespostaNemRegra() throws Exception {
         Player a = join("Ana");
         join("Bia");
-        room.start(a);
+        start(a);
         @SuppressWarnings("unchecked")
         Map<String, Object> q = (Map<String, Object>) out.last(a, "QUESTION").get("question");
         assertFalse(q.containsKey("answer"));
@@ -163,7 +178,7 @@ class GameRoomTest {
     void primeiroAcertoLevaOPontoERevela() throws Exception {
         Player a = join("Ana");
         Player b = join("Bia");
-        room.start(a);
+        start(a);
         room.answer(b, currentId(), 4);
 
         assertEquals(1, b.score);
@@ -183,38 +198,59 @@ class GameRoomTest {
     }
 
     @Test
-    void quemErraFicaBloqueadoNaPergunta() throws Exception {
+    void quemErraEsperaUmaPausaEDepoisTentaDeNovo() throws Exception {
         Player a = join("Ana");
         Player b = join("Bia");
         join("Caio");
-        room.start(a);
+        start(a);
         String q = currentId();
         room.answer(a, q, 5);
 
-        assertNotNull(out.last(a, "WRONG"));
+        assertEquals(GameRoom.COOLDOWN_MS, out.last(a, "WRONG").get("cooldownMs"));
         assertEquals(List.of(a.id), out.last(b, "LOCKED").get("lockedIds"));
         assertEquals("LOCKED", assertThrows(GameRoom.GameException.class, () -> room.answer(a, q, 4)).code);
         assertEquals(GameRoom.State.PLAYING, room.state(), "os outros ainda podem responder");
+
+        clock.advance(GameRoom.COOLDOWN_MS);
+        assertEquals(List.of(), out.last(b, "LOCKED").get("lockedIds"), "todos veem que a pausa acabou");
+        room.answer(a, q, 4);
+        assertEquals(1, a.score, "depois da pausa, pode acertar");
     }
 
     @Test
-    void seTodosErraremRevelaSemPonto() throws Exception {
+    void seTodosErraremAPerguntaContinua() throws Exception {
         Player a = join("Ana");
         Player b = join("Bia");
-        room.start(a);
+        start(a);
         room.answer(a, currentId(), 5);
         room.answer(b, currentId(), 6);
 
-        assertEquals(GameRoom.State.REVEAL, room.state());
-        assertNull(out.last(a, "REVEAL").get("winnerId"));
-        assertEquals(0, a.score + b.score);
+        assertEquals(GameRoom.State.PLAYING, room.state());
+        clock.advance(GameRoom.COOLDOWN_MS);
+        room.answer(b, currentId(), 4);
+        assertEquals(b.id, out.last(a, "REVEAL").get("winnerId"));
+    }
+
+    @Test
+    void pausaDeUmaPerguntaNaoVazaParaAProxima() throws Exception {
+        Player a = join("Ana");
+        Player b = join("Bia");
+        start(a);
+        room.answer(a, currentId(), 5);
+        room.answer(b, currentId(), 4);
+        int avisos = out.of(b, "LOCKED").size();
+
+        clock.advance(GameRoom.REVEAL_MS);
+        assertEquals(avisos, out.of(b, "LOCKED").size(), "pausa que termina na revelação não gera aviso");
+        room.answer(a, currentId(), 4);
+        assertEquals(1, a.score, "na pergunta nova, quem errou antes já pode responder");
     }
 
     @Test
     void alternativaForaDasOpcoesERecusada() throws Exception {
         Player a = join("Ana");
         join("Bia");
-        room.start(a);
+        start(a);
         assertEquals("INVALID_OPTION", assertThrows(GameRoom.GameException.class, () -> room.answer(a, currentId(), 999)).code);
     }
 
@@ -222,7 +258,7 @@ class GameRoomTest {
     void perguntasNaoSeRepetemAteOBancoAcabar() throws Exception {
         Player a = join("Ana");
         Player b = join("Bia");
-        room.start(a);
+        start(a);
         Set<String> seen = new HashSet<>();
         for (int i = 0; i < 5; i++) {
             assertTrue(seen.add(currentId()), "repetiu " + currentId());
@@ -238,7 +274,7 @@ class GameRoomTest {
     void tempoGlobalEncerraAPartidaComRanking() throws Exception {
         Player a = join("Ana");
         Player b = join("Bia");
-        room.start(a);
+        start(a);
         room.answer(b, currentId(), 4);
         clock.advance(60_000);
 
@@ -254,7 +290,9 @@ class GameRoomTest {
     void universitarioDura90Segundos() throws Exception {
         GameRoom uni = new GameRoom("UNIV1", Level.UNIVERSITARIO, List.of(question("U1", 4, 4, 5, 6, 7)), out, clock, new Random(1));
         Player a = uni.join("Ana", null);
-        uni.join("Bia", null);
+        Player b = uni.join("Bia", null);
+        uni.setReady(a, true);
+        uni.setReady(b, true);
         uni.start(a);
         clock.advance(60_000);
         assertEquals(GameRoom.State.PLAYING, uni.state());
@@ -266,7 +304,7 @@ class GameRoomTest {
     void empateDividePosicao() throws Exception {
         Player a = join("Ana");
         join("Bia");
-        room.start(a);
+        start(a);
         clock.advance(60_000);
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> ranking = (List<Map<String, Object>>) out.last(a, "GAME_OVER").get("ranking");
@@ -278,30 +316,36 @@ class GameRoomTest {
     void revancheVoltaAoLobbyComPlacarZerado() throws Exception {
         Player a = join("Ana");
         Player b = join("Bia");
-        room.start(a);
+        start(a);
         room.answer(b, currentId(), 4);
         clock.advance(60_000);
         assertEquals("NOT_HOST", assertThrows(GameRoom.GameException.class, () -> room.rematch(b)).code);
         room.rematch(a);
         assertEquals(GameRoom.State.LOBBY, room.state());
         assertEquals(0, b.score);
-        room.start(a);
+        start(a);
         assertEquals(GameRoom.State.PLAYING, room.state());
     }
 
     @Test
-    void timerDaPartidaAnteriorNaoEncerraARevanche() throws Exception {
+    void tarefaDaPartidaAnteriorNaoAfetaARevanche() throws Exception {
         Player a = join("Ana");
         Player b = join("Bia");
-        room.start(a);
-        room.leave(b); // a partida termina por falta de jogadores, mas o timer de 60 s seguia agendado
-        clock.advance(30_000);
-        room.rematch(a);
-        Player c = join("Caio");
-        room.start(a);
+        start(a);
         clock.advance(59_000);
-        assertEquals(GameRoom.State.PLAYING, room.state());
-        assertNotNull(c);
+        room.answer(b, currentId(), 5); // erro no fim: a pausa de 2 s fica agendada
+        clock.advance(1_000);
+        assertEquals(GameRoom.State.FINISHED, room.state());
+
+        room.rematch(a);
+        start(a);
+        int avisos = out.of(a, "LOCKED").size();
+        clock.advance(GameRoom.COOLDOWN_MS);
+        assertEquals(avisos, out.of(a, "LOCKED").size(), "a pausa da partida anterior é ignorada");
+        room.answer(b, currentId(), 4);
+        assertEquals(1, b.score, "Bia joga normalmente na revanche");
+        clock.advance(55_000);
+        assertEquals(GameRoom.State.PLAYING, room.state(), "o tempo da revanche conta do zero");
     }
 
     // ------------------------------------------------------------------ saídas e reconexão
@@ -316,13 +360,37 @@ class GameRoomTest {
     }
 
     @Test
-    void partidaTerminaSeSobrarUmJogador() throws Exception {
+    void partidaSegueSeSobrarUmJogador() throws Exception {
         Player a = join("Ana");
         Player b = join("Bia");
-        room.start(a);
+        start(a);
         room.leave(b);
+        assertEquals(GameRoom.State.PLAYING, room.state(), "quem ficou continua jogando sozinho");
+        room.answer(a, currentId(), 4);
+        assertEquals(1, a.score);
+    }
+
+    @Test
+    void daParaJogarSozinhoDoComecoAoFim() throws Exception {
+        Player a = join("Ana");
+        assertEquals("NOT_READY", assertThrows(GameRoom.GameException.class, () -> room.start(a)).code,
+                "sozinho também precisa apertar pronto");
+        room.setReady(a, true);
+        room.start(a);
+        assertEquals(GameRoom.State.PLAYING, room.state());
+
+        room.answer(a, currentId(), 5);
+        clock.advance(GameRoom.COOLDOWN_MS);
+        room.answer(a, currentId(), 4);
+        assertEquals(1, a.score);
+        clock.advance(GameRoom.REVEAL_MS);
+        assertEquals(GameRoom.State.PLAYING, room.state(), "vem a próxima pergunta");
+
+        clock.advance(60_000);
         assertEquals(GameRoom.State.FINISHED, room.state());
         assertNotNull(out.last(a, "GAME_OVER"));
+        room.rematch(a);
+        assertEquals(GameRoom.State.LOBBY, room.state());
     }
 
     @Test
@@ -330,7 +398,7 @@ class GameRoomTest {
         Player a = join("Ana");
         join("Bia");
         Player c = join("Caio");
-        room.start(a);
+        start(a);
         room.leave(c);
         assertEquals(GameRoom.State.PLAYING, room.state());
     }
@@ -347,7 +415,7 @@ class GameRoomTest {
     void desconectadoVoltaComTokenEReceberAPerguntaAtual() throws Exception {
         Player a = join("Ana");
         Player b = join("Bia");
-        room.start(a);
+        start(a);
         room.disconnected(b);
         assertFalse(b.connected);
 
@@ -372,21 +440,285 @@ class GameRoomTest {
     }
 
     @Test
-    void tokenInvalidoNaoReconecta() throws Exception {
+    void peekReconheceOTokenSemReconectar() throws Exception {
         join("Ana");
-        assertNull(room.resume("token-falso", null));
+        Player b = join("Bia");
+        room.disconnected(b);
+        assertSame(b, room.peek(b.token));
+        assertFalse(b.connected, "só conferir não reconecta");
+        assertNull(room.peek("outro"));
+        assertNull(room.peek(null));
     }
 
     @Test
-    void desconectadoNaoTravaARevelacaoQuandoOsOutrosErram() throws Exception {
+    void voltaNoMeioDaPartidaComOutroApelidoEMantemOsPontos() throws Exception {
+        Player a = join("Ana");
+        Player b = join("Bia");
+        start(a);
+        room.answer(b, currentId(), 4);
+        clock.advance(GameRoom.REVEAL_MS);
+        room.disconnected(b);
+        int perguntas = out.of(b, "QUESTION").size();
+
+        Player volta = room.resume(b.token, null, "  Bia   Nova ");
+        assertSame(b, volta);
+        assertEquals("Bia Nova", volta.nickname);
+        assertEquals(1, volta.score, "os pontos continuam");
+        assertTrue(volta.connected);
+        assertEquals(perguntas + 1, out.of(volta, "QUESTION").size(), "recebe a pergunta atual de novo");
+        Map<String, Object> sala = out.last(a, "ROOM");
+        assertTrue(sala.toString().contains("Bia Nova"), "os outros veem o apelido novo");
+    }
+
+    @Test
+    void voltarComOMesmoApelidoEmOutraCaixaAceita() throws Exception {
+        join("Ana");
+        Player b = join("Bia");
+        room.disconnected(b);
+        assertEquals("BIA", room.resume(b.token, null, "BIA").nickname);
+    }
+
+    @Test
+    void apelidoNovoRepetidoOuVazioERecusadoSemReconectar() throws Exception {
+        join("Ana");
+        Player b = join("Bia");
+        room.disconnected(b);
+
+        assertEquals("NICK_TAKEN", assertThrows(GameRoom.GameException.class, () -> room.resume(b.token, null, "ana")).code);
+        assertEquals("INVALID_NICKNAME", assertThrows(GameRoom.GameException.class,
+                () -> room.resume(b.token, null, "x".repeat(GameRoom.MAX_NICKNAME_LENGTH + 1))).code);
+        assertFalse(b.connected, "recusou: nada mudou");
+        assertEquals("Bia", b.nickname);
+
+        assertEquals("Bia", room.resume(b.token, null, "   ").nickname, "apelido em branco mantém o atual");
+    }
+
+    @Test
+    void lugarFicaGuardadoPorDoisMinutos() throws Exception {
+        join("Ana");
+        Player b = join("Bia");
+        room.disconnected(b);
+        clock.advance(GameRoom.RECONNECT_GRACE_MS - 1);
+        assertNotNull(room.resume(b.token, null));
+        assertEquals(120_000, GameRoom.RECONNECT_GRACE_MS);
+    }
+
+    @Test
+    void quemFechaAAbaNoLobbyEntraDeNovoComOMesmoApelido() throws Exception {
+        join("Ana");
+        Player b = join("Bia");
+        room.disconnected(b);
+
+        Player volta = join("bia");
+        assertEquals(2, room.players().size(), "não sobra fantasma na sala");
+        assertEquals(b.id, volta.id, "retoma o mesmo lugar");
+        assertEquals(b.color, volta.color);
+        assertTrue(volta.connected);
+        assertNotEquals(b.token, volta.token);
+        assertNull(room.resume(b.token, null), "o token da aba fechada deixa de valer");
+
+        clock.advance(GameRoom.RECONNECT_GRACE_MS);
+        assertTrue(room.players().contains(volta), "o prazo de reconexão antigo não tira quem voltou");
+    }
+
+    // ------------------------------------------------------------------ host que sai
+
+    @Test
+    void hostQueSaiComDoisJogadoresPassaOHostParaQuemFicou() throws Exception {
+        Player a = join("Ana");
+        Player b = join("Bia");
+        room.leave(a);
+        assertEquals(b.id, room.hostId());
+        assertEquals(Boolean.TRUE, playerView(out.last(b, "ROOM"), b.id).get("isHost"), "Bia é avisada que virou host");
+    }
+
+    @Test
+    void hostQueFechaAAbaPassaOHostNaHoraSemEsperarOPrazo() throws Exception {
+        Player a = join("Ana");
+        Player b = join("Bia");
+        Player c = join("Caio");
+        room.disconnected(a);
+        assertEquals(b.id, room.hostId(), "não espera os 2 minutos de reconexão");
+
+        // Quem ficou começa sem depender de quem saiu (desconectado não precisa estar pronto).
+        room.setReady(b, true);
+        room.setReady(c, true);
+        room.start(b);
+        assertEquals(GameRoom.State.PLAYING, room.state());
+    }
+
+    @Test
+    void hostQueVoltaEntraComoJogadorComum() throws Exception {
+        Player a = join("Ana");
+        Player b = join("Bia");
+        room.disconnected(a);
+        Player volta = join("Ana");
+        assertEquals(b.id, room.hostId(), "o host continua com quem ficou");
+        assertEquals("NOT_HOST", assertThrows(GameRoom.GameException.class, () -> room.start(volta)).code);
+        assertEquals(volta.id, room.resume(volta.token, null).id);
+        assertEquals(b.id, room.hostId());
+    }
+
+    @Test
+    void hostDesconectadoNoResultadoPassaOJogarDeNovo() throws Exception {
         Player a = join("Ana");
         Player b = join("Bia");
         join("Caio");
+        start(a);
+        clock.advance(60_000);
+        room.disconnected(a);
+        assertEquals(b.id, room.hostId());
+        room.rematch(b);
+        assertEquals(GameRoom.State.LOBBY, room.state());
+    }
+
+    @Test
+    void seTodosCaemOHostVaiParaQuemVoltarPrimeiro() throws Exception {
+        Player a = join("Ana");
+        Player b = join("Bia");
+        room.disconnected(a);
+        room.disconnected(b);
+        room.resume(b.token, null);
+        assertEquals(b.id, room.hostId());
+    }
+
+    @Test
+    void quemSobraSozinhoViraHostEPodeComecarSozinho() throws Exception {
+        Player a = join("Ana");
+        Player b = join("Bia");
+        room.leave(a);
+        room.setReady(b, true);
+        room.start(b);
+        assertEquals(GameRoom.State.PLAYING, room.state());
+    }
+
+    @Test
+    void hostQueCaiDeixaQuemFicouJogarSozinho() throws Exception {
+        Player a = join("Ana");
+        Player b = join("Bia");
+        room.disconnected(a);
+        room.setReady(b, true);
+        room.start(b);
+        assertEquals(GameRoom.State.PLAYING, room.state(), "Ana, desconectada, não trava");
+    }
+
+    // ------------------------------------------------------------------ pronto
+
+    @Test
+    void partidaSoComecaComTodosProntos() throws Exception {
+        Player a = join("Ana");
+        Player b = join("Bia");
+        Player c = join("Caio");
+        assertFalse(a.ready, "ninguém entra pronto");
+
+        room.setReady(a, true);
+        GameRoom.GameException e = assertThrows(GameRoom.GameException.class, () -> room.start(a));
+        assertEquals("NOT_READY", e.code);
+        assertTrue(e.getMessage().contains("Bia") && e.getMessage().contains("Caio"), "diz quem falta: " + e.getMessage());
+
+        room.setReady(b, true);
+        room.setReady(c, true);
         room.start(a);
-        room.disconnected(room.players().get(2));
-        room.answer(a, currentId(), 5);
-        room.answer(b, currentId(), 5);
-        assertEquals(GameRoom.State.REVEAL, room.state());
+        assertEquals(GameRoom.State.PLAYING, room.state());
+    }
+
+    @Test
+    void hostTambemPrecisaFicarPronto() throws Exception {
+        Player a = join("Ana");
+        Player b = join("Bia");
+        room.setReady(b, true);
+        assertEquals("NOT_READY", assertThrows(GameRoom.GameException.class, () -> room.start(a)).code);
+    }
+
+    @Test
+    void desmarcarProntoVoltaATravar() throws Exception {
+        Player a = join("Ana");
+        Player b = join("Bia");
+        room.setReady(a, true);
+        room.setReady(b, true);
+        room.setReady(b, false);
+        assertEquals("NOT_READY", assertThrows(GameRoom.GameException.class, () -> room.start(a)).code);
+    }
+
+    @Test
+    void prontoApareceParaTodosNaSala() throws Exception {
+        Player a = join("Ana");
+        Player b = join("Bia");
+        int antes = out.of(a, "ROOM").size();
+        room.setReady(b, true);
+        assertEquals(Boolean.TRUE, playerView(out.last(a, "ROOM"), b.id).get("ready"));
+        room.setReady(b, true);
+        assertEquals(antes + 1, out.of(a, "ROOM").size(), "repetir o mesmo valor não gera aviso");
+    }
+
+    @Test
+    void quemEntraDepoisChegaNaoPronto() throws Exception {
+        Player a = join("Ana");
+        Player b = join("Bia");
+        room.setReady(a, true);
+        room.setReady(b, true);
+        join("Caio");
+        assertEquals("NOT_READY", assertThrows(GameRoom.GameException.class, () -> room.start(a)).code);
+    }
+
+    @Test
+    void prontoContinuaDepoisDeReconectar() throws Exception {
+        join("Ana");
+        Player b = join("Bia");
+        room.setReady(b, true);
+        room.disconnected(b);
+        assertTrue(room.resume(b.token, null).ready);
+    }
+
+    @Test
+    void naoDaParaMudarProntoComAPartidaRolando() throws Exception {
+        Player a = join("Ana");
+        join("Bia");
+        start(a);
+        assertEquals("INVALID_STATE", assertThrows(GameRoom.GameException.class, () -> room.setReady(a, false)).code);
+    }
+
+    @Test
+    void jogarDeNovoExigeTodosProntosDeNovo() throws Exception {
+        Player a = join("Ana");
+        Player b = join("Bia");
+        start(a);
+        clock.advance(60_000);
+        room.rematch(a);
+        assertFalse(a.ready);
+        assertFalse(b.ready);
+        assertEquals("NOT_READY", assertThrows(GameRoom.GameException.class, () -> room.start(a)).code);
+    }
+
+    @Test
+    void hostSozinhoFechaAAbaEVoltaSemPerderASala() throws Exception {
+        Player a = join("Ana");
+        room.disconnected(a);
+        Player volta = join("Ana");
+        assertEquals(List.of(volta), room.players());
+        clock.advance(GameRoom.RECONNECT_GRACE_MS);
+        assertFalse(out.empty, "a sala não é descartada");
+    }
+
+    @Test
+    void apelidoDeQuemEstaConectadoContinuaOcupado() throws Exception {
+        join("Ana");
+        assertEquals("NICK_TAKEN", assertThrows(GameRoom.GameException.class, () -> join("ANA")).code);
+    }
+
+    @Test
+    void salaCheiaAceitaQuemVoltaParaOProprioLugar() throws Exception {
+        Player ultimo = null;
+        for (int i = 1; i <= GameRoom.MAX_PLAYERS; i++) ultimo = join("J" + i);
+        room.disconnected(ultimo);
+        assertEquals("ROOM_FULL", assertThrows(GameRoom.GameException.class, () -> join("Outro")).code);
+        assertEquals(ultimo.id, join(ultimo.nickname).id);
+    }
+
+    @Test
+    void tokenInvalidoNaoReconecta() throws Exception {
+        join("Ana");
+        assertNull(room.resume("token-falso", null));
     }
 
     // ------------------------------------------------------------------ banco real

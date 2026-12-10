@@ -115,6 +115,8 @@ h3 { font-size: 18px; }
 .lista-jogadores li.offline { opacity: .45; }
 .lista-jogadores .nome { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lista-jogadores .tag { font-weight: 400; font-size: 13px; color: var(--texto-fraco); }
+.lista-jogadores li.pronto .tag { font-weight: 700; color: var(--tinta); }
+.lista-jogadores li.pronto .tag::before { content: "✓ "; }
 .bolinha { flex: none; width: 12px; height: 12px; border-radius: 50%; background: var(--cor, var(--j0)); }
 
 /* ---------- jogo ---------- */

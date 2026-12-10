@@ -1,5 +1,6 @@
 plugins {
 	java
+	jacoco
 	id("org.springframework.boot") version "4.1.1"
 	id("io.spring.dependency-management") version "1.1.7"
 }
@@ -28,6 +29,15 @@ dependencies {
 
 tasks.withType<Test> {
 	useJUnitPlatform()
+	finalizedBy(tasks.jacocoTestReport)
+}
+
+// Cobertura: build/reports/jacoco/test/html/index.html
+tasks.jacocoTestReport {
+	reports {
+		csv.required = true
+		html.required = true
+	}
 }
 
 // Só o jar executável: o Dockerfile copia build/libs/*.jar para um único arquivo.
